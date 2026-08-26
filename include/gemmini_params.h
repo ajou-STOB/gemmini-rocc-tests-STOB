@@ -14,6 +14,14 @@
 #define MAX_BLOCK_LEN (MAX_BYTES/(DIM*1))
 #define MAX_BLOCK_LEN_ACC (MAX_BYTES/(DIM*4))
 
+#define GEMMINI_B_REUSE_BASELINE 0
+#define GEMMINI_B_REUSE_FIXED 1
+#define GEMMINI_B_REUSE_ROLLING 2
+
+#ifndef GEMMINI_B_REUSE_POLICY
+#define GEMMINI_B_REUSE_POLICY GEMMINI_B_REUSE_BASELINE
+#endif
+
 typedef int8_t elem_t;
 static const elem_t elem_t_max = 127;
 static const elem_t elem_t_min = -128;

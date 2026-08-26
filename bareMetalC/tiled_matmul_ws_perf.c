@@ -20,6 +20,24 @@
 
 #define EMPTY_STAMP_SAMPLES 9
 
+#define GEMMINI_DIAG_TRAFFIC 0
+#define GEMMINI_DIAG_PHASES 1
+#define GEMMINI_DIAG_FRONTEND_WAITS 2
+#define GEMMINI_DIAG_OPERAND_WAITS 3
+#define GEMMINI_DIAG_EXECUTE 4
+
+#ifndef GEMMINI_DIAG_PASS
+#define GEMMINI_DIAG_PASS GEMMINI_DIAG_TRAFFIC
+#endif
+
+#ifndef GEMMINI_DIAGNOSTICS
+#define GEMMINI_DIAGNOSTICS 1
+#endif
+
+#ifndef GEMMINI_STRONG_CORRECTNESS
+#define GEMMINI_STRONG_CORRECTNESS 0
+#endif
+
 #ifndef BAREMETAL
 
 #define MAT_DIM_I 128
@@ -76,6 +94,91 @@ static void sort_samples(uint64_t samples[EMPTY_STAMP_SAMPLES]) {
     }
 }
 
+#if GEMMINI_DIAGNOSTICS
+static void configure_diagnostic_counters(void) {
+#if GEMMINI_DIAG_PASS == GEMMINI_DIAG_TRAFFIC
+    static const size_t counter_codes[8] = {
+        RDMA_A_BYTES, RDMA_B_BYTES, RDMA_D_BYTES, RDMA_OTHER_BYTES,
+        RDMA_BYTES_REC, WDMA_BYTES_SENT, RDMA_TOTAL_LATENCY, WDMA_TOTAL_LATENCY,
+    };
+#elif GEMMINI_DIAG_PASS == GEMMINI_DIAG_PHASES
+    static const size_t counter_codes[8] = {
+        MAIN_LD_CYCLES, MAIN_ST_CYCLES, MAIN_EX_CYCLES,
+        MAIN_LD_ST_CYCLES, MAIN_LD_EX_CYCLES, MAIN_ST_EX_CYCLES,
+        MAIN_LD_ST_EX_CYCLES, EXE_ACTIVE_CYCLE,
+    };
+#elif GEMMINI_DIAG_PASS == GEMMINI_DIAG_FRONTEND_WAITS
+    static const size_t counter_codes[8] = {
+        LOAD_DMA_WAIT_CYCLE, LOAD_SCRATCHPAD_WAIT_CYCLE,
+        STORE_DMA_WAIT_CYCLE, STORE_SCRATCHPAD_WAIT_CYCLE,
+        RDMA_TLB_WAIT_CYCLES, RDMA_TL_WAIT_CYCLES,
+        WDMA_TLB_WAIT_CYCLES, WDMA_TL_WAIT_CYCLES,
+    };
+#elif GEMMINI_DIAG_PASS == GEMMINI_DIAG_OPERAND_WAITS
+    static const size_t counter_codes[8] = {
+        SCRATCHPAD_A_WAIT_CYCLE, SCRATCHPAD_B_WAIT_CYCLE,
+        SCRATCHPAD_D_WAIT_CYCLE, ACC_A_WAIT_CYCLE,
+        ACC_B_WAIT_CYCLE, ACC_D_WAIT_CYCLE,
+        EXE_CONTROL_Q_BLOCK_CYCLE, RESERVATION_STATION_FULL_CYCLES,
+    };
+#elif GEMMINI_DIAG_PASS == GEMMINI_DIAG_EXECUTE
+    static const size_t counter_codes[8] = {
+        EXE_PRELOAD_HAZ_CYCLE, EXE_OVERLAP_HAZ_CYCLE,
+        RESERVATION_STATION_ACTIVE_CYCLES, LOOP_MATMUL_ACTIVE_CYCLES,
+        A_GARBAGE_CYCLES, B_GARBAGE_CYCLES, D_GARBAGE_CYCLES,
+        EXE_FLUSH_CYCLE,
+    };
+#else
+#error Unsupported GEMMINI_DIAG_PASS
+#endif
+
+    for (size_t i = 0; i < 8; i++)
+        counter_configure(i, counter_codes[i]);
+}
+
+static void print_diagnostic_counters(void) {
+#if GEMMINI_DIAG_PASS == GEMMINI_DIAG_TRAFFIC
+    static const char *counter_names[8] = {
+        "A useful RDMA bytes", "B useful RDMA bytes",
+        "D useful RDMA bytes", "other useful RDMA bytes",
+        "legacy RDMA bytes", "WDMA bytes",
+        "RDMA total latency", "WDMA total latency",
+    };
+#elif GEMMINI_DIAG_PASS == GEMMINI_DIAG_PHASES
+    static const char *counter_names[8] = {
+        "load-only cycles", "store-only cycles", "execute-only cycles",
+        "load-store cycles", "load-execute cycles", "store-execute cycles",
+        "load-store-execute cycles", "execute active cycles",
+    };
+#elif GEMMINI_DIAG_PASS == GEMMINI_DIAG_FRONTEND_WAITS
+    static const char *counter_names[8] = {
+        "load DMA wait cycles", "load scratchpad wait cycles",
+        "store DMA wait cycles", "store scratchpad wait cycles",
+        "RDMA TLB wait cycles", "RDMA TL wait cycles",
+        "WDMA TLB wait cycles", "WDMA TL wait cycles",
+    };
+#elif GEMMINI_DIAG_PASS == GEMMINI_DIAG_OPERAND_WAITS
+    static const char *counter_names[8] = {
+        "scratchpad A wait cycles", "scratchpad B wait cycles",
+        "scratchpad D wait cycles", "accumulator A wait cycles",
+        "accumulator B wait cycles", "accumulator D wait cycles",
+        "execute control queue blocked cycles", "reservation station full cycles",
+    };
+#elif GEMMINI_DIAG_PASS == GEMMINI_DIAG_EXECUTE
+    static const char *counter_names[8] = {
+        "execute preload hazard cycles", "execute overlap hazard cycles",
+        "reservation station active cycles", "loop matmul active cycles",
+        "A garbage cycles", "B garbage cycles", "D garbage cycles",
+        "execute flush cycles",
+    };
+#endif
+
+    printf("Diagnostic pass: %d\n", GEMMINI_DIAG_PASS);
+    for (size_t i = 0; i < 8; i++)
+        printf("Diagnostic %s: %u\n", counter_names[i], counter_read(i));
+}
+#endif
+
 int main() {
 #ifndef BAREMETAL
     if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
@@ -103,6 +206,29 @@ int main() {
 
     static elem_t gold[MAT_DIM_I][MAT_DIM_J];
 
+#if GEMMINI_STRONG_CORRECTNESS
+    for (size_t i = 0; i < MAT_DIM_I; i++)
+        for (size_t k = 0; k < MAT_DIM_K; k++)
+            full_A[i][k] = 1;
+
+    for (size_t k = 0; k < MAT_DIM_K; k++)
+        for (size_t j = 0; j < MAT_DIM_J; j++)
+            full_B[k][j] = (elem_t)((k + j) % 3) - 1;
+
+    for (size_t j = 0; j < MAT_DIM_J; j++)
+        full_D[0][j] = (acc_t)(j % 5) - 2;
+
+    for (size_t j = 0; j < MAT_DIM_J; j++) {
+        acc_t value = full_D[0][j];
+        for (size_t k = 0; k < MAT_DIM_K; k++)
+            value += full_B[k][j];
+        value = value > 127 ? 127 : value;
+        value = value < -128 ? -128 : value;
+        for (size_t i = 0; i < MAT_DIM_I; i++)
+            gold[i][j] = (elem_t)value;
+    }
+#endif
+
     uint64_t empty_cycles[EMPTY_STAMP_SAMPLES];
     uint64_t empty_instret[EMPTY_STAMP_SAMPLES];
 
@@ -121,6 +247,12 @@ int main() {
     printf("NO_BIAS: %d, REPEATING_BIAS: %d\n", NO_BIAS, REPEATING_BIAS);
     printf("A_TRANSPOSE: %d, B_TRANSPOSE: %d\n", A_TRANSPOSE, B_TRANSPOSE);
 
+#if GEMMINI_DIAGNOSTICS
+    configure_diagnostic_counters();
+    counter_reset();
+    gemmini_fence();
+#endif
+
     const perf_stamp_t b0 = read_perf_stamp();
 
     tiled_matmul_auto(MAT_DIM_I, MAT_DIM_J, MAT_DIM_K,
@@ -136,6 +268,11 @@ int main() {
     const perf_stamp_t b1 = read_perf_stamp();
     gemmini_fence();
     const perf_stamp_t b2 = read_perf_stamp();
+
+#if GEMMINI_DIAGNOSTICS
+    counter_snapshot_take();
+    gemmini_fence();
+#endif
 
     const uint64_t pre_fence_cycles = b1.cycles - b0.cycles;
     const uint64_t pre_fence_instret = b1.instret - b0.instret;
@@ -173,6 +310,9 @@ int main() {
     }
 
     printf("Correctness: PASS\n");
+#if GEMMINI_DIAGNOSTICS
+    print_diagnostic_counters();
+#endif
 
   exit(0);
 }
