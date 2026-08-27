@@ -14,6 +14,8 @@
 
 #include "include/gemmini_params.h"
 
+#define GEMMINI_B_REUSE_CUSTOM23 3
+
 #define GEMMINI_ASSERTIONS
 
 // Accelerator interface
@@ -39,6 +41,7 @@
 #define k_LOOP_WS_CONFIG_STRIDES_DC 13
 
 #define k_MVIN3 14
+#define k_LOOP_WS_CONFIG_REUSE 23
 
 #define k_COUNTER 126
 
@@ -346,6 +349,9 @@ int ceil_divide_int(int a, int b){
 }
 
 // weight-stationary matmul loop
+#define gemmini_loop_ws_config_reuse(pair_count) \
+  ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, (uint64_t)(uint8_t)(pair_count), 0, k_LOOP_WS_CONFIG_REUSE)
+
 #define gemmini_loop_ws(I, J, K, pad_I, pad_J, pad_K, A, B, D, C, A_stride, B_stride, D_stride, C_stride, A_transpose, B_transpose, full_C, low_D, ex_accumulate, act, a_spad_id, b_spad_id, is_resadd) \
   { \
     ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, ((uint64_t)(pad_K) << 32) | ((uint64_t)(pad_J) << 16) | (uint64_t)(pad_I), ((uint64_t)(K) << 32) | ((uint64_t)(J) << 16) | (uint64_t)(I), k_LOOP_WS_CONFIG_BOUNDS) \
@@ -783,10 +789,21 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
   bool b_reuse = (J0 * K0 <= 2) && (dataflow == WEIGHT_STATIONARY);
   bool a_reuse = (I0 * K0 <= 2) && (dataflow == WEIGHT_STATIONARY);
 
-#if GEMMINI_B_REUSE_POLICY != GEMMINI_B_REUSE_BASELINE
+#if GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_CUSTOM23
+  bool diagnostic_b_reuse = !b_reuse && a_reuse &&
+    I0 == 2 && K0 == 1 && J0 > 0 && J0 <= UINT8_MAX &&
+    !a_transpose && !b_transpose &&
+    (tile_I * tile_K + tile_K * tile_J) * DIM <=
+      (BANK_NUM * BANK_ROWS / 2);
+
+  if (diagnostic_b_reuse)
+    gemmini_loop_ws_config_reuse((uint8_t)J0);
+#elif GEMMINI_B_REUSE_POLICY != GEMMINI_B_REUSE_BASELINE
   bool diagnostic_b_reuse = !b_reuse && a_reuse && K0 == 1 &&
     I0 > 1 && I0 <= 2 && J0 > 2;
+#endif
 
+#if GEMMINI_B_REUSE_POLICY != GEMMINI_B_REUSE_BASELINE
   for (size_t outer = 0; outer < I0 * J0; outer++) {
     const size_t i0 = diagnostic_b_reuse ? outer % I0 : outer / J0;
     const size_t j0 = diagnostic_b_reuse ? outer / I0 : outer % J0;
@@ -806,6 +823,11 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
 #elif GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_ROLLING
         if(diagnostic_b_reuse)
           b_spad_id = ((j0+k0) & 1) + 1;
+        else if(b_reuse)
+          b_spad_id = ((j0+k0) == 0) ? 1 : 2;
+#elif GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_CUSTOM23
+        if(diagnostic_b_reuse)
+          b_spad_id = 0;
         else if(b_reuse)
           b_spad_id = ((j0+k0) == 0) ? 1 : 2;
 #else
@@ -839,7 +861,9 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
           : (B + k0*tile_K*DIM*stride_B + j0*tile_J*DIM);
 
         if(a_reuse && j0 >= 1) a = NULL;
-#if GEMMINI_B_REUSE_POLICY != GEMMINI_B_REUSE_BASELINE
+#if GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_CUSTOM23
+        if(b_reuse && i0 >= 1) b = NULL;
+#elif GEMMINI_B_REUSE_POLICY != GEMMINI_B_REUSE_BASELINE
         if((b_reuse || diagnostic_b_reuse) && i0 >= 1) b = NULL;
 #else
         if(b_reuse && i0 >= 1) b = NULL;

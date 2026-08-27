@@ -118,6 +118,13 @@ vpath %.c $(src_dir)
 	$(CC_BAREMETAL) $(CFLAGS_BAREMETAL) $< $(LFLAGS) -o $@ \
 		$(wildcard $(BENCH_COMMON)/*.c) $(wildcard $(BENCH_COMMON)/*.S) $(LIBS)
 
+tiled_matmul_ws_perf_custom23-baremetal: tiled_matmul_ws_perf.c $(GEMMINI_HEADERS)
+	$(CC_BAREMETAL) $(CFLAGS_BAREMETAL) \
+		-DGEMMINI_B_REUSE_POLICY=GEMMINI_B_REUSE_CUSTOM23 \
+		-DGEMMINI_DIAGNOSTICS=0 \
+		$< $(LFLAGS) -o $@ \
+		$(wildcard $(BENCH_COMMON)/*.c) $(wildcard $(BENCH_COMMON)/*.S) $(LIBS)
+
 %-linux: %.c $(GEMMINI_HEADERS)
 	$(CC_LINUX) $(CFLAGS) $< $(LFLAGS) -o $@
 
@@ -129,5 +136,5 @@ run-baremetal: $(runs_baremetal)
 %-baremetal.run: %-baremetal
 	$(RUNNER)$(abs_top_srcdir)/build/bareMetalC/$^
 
-junk += $(tests_baremetal) $(tests_linux) $(tests_pk)
+junk += $(tests_baremetal) $(tests_linux) $(tests_pk) tiled_matmul_ws_perf_custom23-baremetal
 
