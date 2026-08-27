@@ -292,7 +292,8 @@ static acc_scale_t_bits acc_scale_t_to_acc_scale_t_bits(acc_scale_t x) {
   ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, skip, 0, k_FLUSH)
 
 // fence
-#define gemmini_fence() asm volatile("fence")
+#define gemmini_fence() \
+  asm volatile("fence" ::: "memory")
 
 // Counter access
 #define gemmini_counter_access(rd, config_reg) \
@@ -715,6 +716,13 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
   const size_t I0 = dim_I_padded / (tile_I*DIM) + (dim_I_padded % (tile_I*DIM) != 0);
   const size_t J0 = dim_J_padded / (tile_J*DIM) + (dim_J_padded % (tile_J*DIM) != 0);
   const size_t K0 = dim_K_padded / (tile_K*DIM) + (dim_K_padded % (tile_K*DIM) != 0);
+
+#if defined(GEMMINI_DIAGNOSTICS) && GEMMINI_DIAGNOSTICS
+  printf(
+      "Tiling: tile_I=%u tile_J=%u tile_K=%u I0=%u J0=%u K0=%u\n",
+      (unsigned)tile_I, (unsigned)tile_J, (unsigned)tile_K,
+      (unsigned)I0, (unsigned)J0, (unsigned)K0);
+#endif
 
   // These lines here are supposed to help us deal with when the dimensions of
   // the systolic array aren't divisible by the tiling factors

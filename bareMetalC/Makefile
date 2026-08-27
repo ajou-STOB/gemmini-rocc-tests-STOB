@@ -54,6 +54,7 @@ tests = \
 	resadd_stride \
 	global_average \
 	gemmini_counter \
+	reuse_sched23_test \
 	template \
 
 tests_baremetal = $(tests:=-baremetal)
@@ -75,7 +76,7 @@ else
 endif
 
 BENCH_COMMON = $(abs_top_srcdir)/riscv-tests/benchmarks/common
-GEMMINI_HEADERS = $(abs_top_srcdir)/include/gemmini.h $(abs_top_srcdir)/include/gemmini_params.h $(abs_top_srcdir)/include/gemmini_testutils.h
+GEMMINI_HEADERS = $(abs_top_srcdir)/include/gemmini.h $(abs_top_srcdir)/include/gemmini_counter.h $(abs_top_srcdir)/include/gemmini_params.h $(abs_top_srcdir)/include/gemmini_testutils.h
 
 CFLAGS := $(CFLAGS) \
 	-DPREALLOCATE=1 \
@@ -125,6 +126,78 @@ tiled_matmul_ws_perf_custom23-baremetal: tiled_matmul_ws_perf.c $(GEMMINI_HEADER
 		$< $(LFLAGS) -o $@ \
 		$(wildcard $(BENCH_COMMON)/*.c) $(wildcard $(BENCH_COMMON)/*.S) $(LIBS)
 
+tiled_matmul_ws_perf_baseline_strong-baremetal: tiled_matmul_ws_perf.c $(GEMMINI_HEADERS)
+	$(CC_BAREMETAL) $(CFLAGS_BAREMETAL) \
+		-DGEMMINI_B_REUSE_POLICY=GEMMINI_B_REUSE_BASELINE \
+		-DGEMMINI_STRONG_CORRECTNESS=1 \
+		-DGEMMINI_DIAGNOSTICS=0 \
+		$< $(LFLAGS) -o $@ \
+		$(wildcard $(BENCH_COMMON)/*.c) $(wildcard $(BENCH_COMMON)/*.S) $(LIBS)
+
+tiled_matmul_ws_perf_rolling_strong-baremetal: tiled_matmul_ws_perf.c $(GEMMINI_HEADERS)
+	$(CC_BAREMETAL) $(CFLAGS_BAREMETAL) \
+		-DGEMMINI_B_REUSE_POLICY=GEMMINI_B_REUSE_ROLLING \
+		-DGEMMINI_STRONG_CORRECTNESS=1 \
+		-DGEMMINI_DIAGNOSTICS=0 \
+		$< $(LFLAGS) -o $@ \
+		$(wildcard $(BENCH_COMMON)/*.c) $(wildcard $(BENCH_COMMON)/*.S) $(LIBS)
+
+tiled_matmul_ws_perf_custom23_strong-baremetal: tiled_matmul_ws_perf.c $(GEMMINI_HEADERS)
+	$(CC_BAREMETAL) $(CFLAGS_BAREMETAL) \
+		-DGEMMINI_B_REUSE_POLICY=GEMMINI_B_REUSE_CUSTOM23 \
+		-DGEMMINI_STRONG_CORRECTNESS=1 \
+		-DGEMMINI_DIAGNOSTICS=0 \
+		$< $(LFLAGS) -o $@ \
+		$(wildcard $(BENCH_COMMON)/*.c) $(wildcard $(BENCH_COMMON)/*.S) $(LIBS)
+
+tiled_matmul_ws_perf_baseline_reuse_diag-baremetal: tiled_matmul_ws_perf.c $(GEMMINI_HEADERS)
+	$(CC_BAREMETAL) $(CFLAGS_BAREMETAL) \
+		-DGEMMINI_B_REUSE_POLICY=GEMMINI_B_REUSE_BASELINE \
+		-DGEMMINI_STRONG_CORRECTNESS=1 \
+		-DGEMMINI_DIAGNOSTICS=1 \
+		$< $(LFLAGS) -o $@ \
+		$(wildcard $(BENCH_COMMON)/*.c) $(wildcard $(BENCH_COMMON)/*.S) $(LIBS)
+
+tiled_matmul_ws_perf_rolling_reuse_diag-baremetal: tiled_matmul_ws_perf.c $(GEMMINI_HEADERS)
+	$(CC_BAREMETAL) $(CFLAGS_BAREMETAL) \
+		-DGEMMINI_B_REUSE_POLICY=GEMMINI_B_REUSE_ROLLING \
+		-DGEMMINI_STRONG_CORRECTNESS=1 \
+		-DGEMMINI_DIAGNOSTICS=1 \
+		$< $(LFLAGS) -o $@ \
+		$(wildcard $(BENCH_COMMON)/*.c) $(wildcard $(BENCH_COMMON)/*.S) $(LIBS)
+
+tiled_matmul_ws_perf_custom23_reuse_diag-baremetal: tiled_matmul_ws_perf.c $(GEMMINI_HEADERS)
+	$(CC_BAREMETAL) $(CFLAGS_BAREMETAL) \
+		-DGEMMINI_B_REUSE_POLICY=GEMMINI_B_REUSE_CUSTOM23 \
+		-DGEMMINI_STRONG_CORRECTNESS=1 \
+		-DGEMMINI_DIAGNOSTICS=1 \
+		$< $(LFLAGS) -o $@ \
+		$(wildcard $(BENCH_COMMON)/*.c) $(wildcard $(BENCH_COMMON)/*.S) $(LIBS)
+
+tiled_matmul_ws_perf_custom23_policy_diag-baremetal: tiled_matmul_ws_perf.c $(GEMMINI_HEADERS)
+	$(CC_BAREMETAL) $(CFLAGS_BAREMETAL) \
+		-DGEMMINI_B_REUSE_POLICY=GEMMINI_B_REUSE_CUSTOM23 \
+		-DGEMMINI_STRONG_CORRECTNESS=1 \
+		-DGEMMINI_DIAGNOSTICS=1 \
+		-DGEMMINI_DIAG_PASS=GEMMINI_DIAG_REUSE_POLICY \
+		$< $(LFLAGS) -o $@ \
+		$(wildcard $(BENCH_COMMON)/*.c) $(wildcard $(BENCH_COMMON)/*.S) $(LIBS)
+
+tiled_matmul_ws_perf_custom23_overlap_diag-baremetal: tiled_matmul_ws_perf.c $(GEMMINI_HEADERS)
+	$(CC_BAREMETAL) $(CFLAGS_BAREMETAL) \
+		-DGEMMINI_B_REUSE_POLICY=GEMMINI_B_REUSE_CUSTOM23 \
+		-DGEMMINI_STRONG_CORRECTNESS=1 \
+		-DGEMMINI_DIAGNOSTICS=1 \
+		-DGEMMINI_DIAG_PASS=GEMMINI_DIAG_PHASES \
+		$< $(LFLAGS) -o $@ \
+		$(wildcard $(BENCH_COMMON)/*.c) $(wildcard $(BENCH_COMMON)/*.S) $(LIBS)
+
+reuse_sched23_test_spike-baremetal: reuse_sched23_test.c $(GEMMINI_HEADERS)
+	$(CC_BAREMETAL) $(CFLAGS_BAREMETAL) \
+		-DGEMMINI_REUSE23_RTL_CHECKS=0 \
+		$< $(LFLAGS) -o $@ \
+		$(wildcard $(BENCH_COMMON)/*.c) $(wildcard $(BENCH_COMMON)/*.S) $(LIBS)
+
 %-linux: %.c $(GEMMINI_HEADERS)
 	$(CC_LINUX) $(CFLAGS) $< $(LFLAGS) -o $@
 
@@ -136,5 +209,15 @@ run-baremetal: $(runs_baremetal)
 %-baremetal.run: %-baremetal
 	$(RUNNER)$(abs_top_srcdir)/build/bareMetalC/$^
 
-junk += $(tests_baremetal) $(tests_linux) $(tests_pk) tiled_matmul_ws_perf_custom23-baremetal
+junk += $(tests_baremetal) $(tests_linux) $(tests_pk) \
+	tiled_matmul_ws_perf_custom23-baremetal \
+	tiled_matmul_ws_perf_baseline_strong-baremetal \
+	tiled_matmul_ws_perf_rolling_strong-baremetal \
+	tiled_matmul_ws_perf_custom23_strong-baremetal \
+	tiled_matmul_ws_perf_baseline_reuse_diag-baremetal \
+	tiled_matmul_ws_perf_rolling_reuse_diag-baremetal \
+	tiled_matmul_ws_perf_custom23_reuse_diag-baremetal \
+	tiled_matmul_ws_perf_custom23_policy_diag-baremetal \
+	tiled_matmul_ws_perf_custom23_overlap_diag-baremetal \
+	reuse_sched23_test_spike-baremetal
 

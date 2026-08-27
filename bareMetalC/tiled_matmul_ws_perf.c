@@ -25,6 +25,7 @@
 #define GEMMINI_DIAG_FRONTEND_WAITS 2
 #define GEMMINI_DIAG_OPERAND_WAITS 3
 #define GEMMINI_DIAG_EXECUTE 4
+#define GEMMINI_DIAG_REUSE_POLICY 5
 
 #ifndef GEMMINI_DIAG_PASS
 #define GEMMINI_DIAG_PASS GEMMINI_DIAG_TRAFFIC
@@ -99,7 +100,8 @@ static void configure_diagnostic_counters(void) {
 #if GEMMINI_DIAG_PASS == GEMMINI_DIAG_TRAFFIC
     static const size_t counter_codes[8] = {
         RDMA_A_BYTES, RDMA_B_BYTES, RDMA_D_BYTES, RDMA_OTHER_BYTES,
-        RDMA_BYTES_REC, WDMA_BYTES_SENT, RDMA_TOTAL_LATENCY, WDMA_TOTAL_LATENCY,
+        WDMA_BYTES_SENT, LOAD2_ALLOCATED,
+        REUSE_CONFIG_ACCEPTED, REUSE_ACTIVE,
     };
 #elif GEMMINI_DIAG_PASS == GEMMINI_DIAG_PHASES
     static const size_t counter_codes[8] = {
@@ -128,6 +130,13 @@ static void configure_diagnostic_counters(void) {
         A_GARBAGE_CYCLES, B_GARBAGE_CYCLES, D_GARBAGE_CYCLES,
         EXE_FLUSH_CYCLE,
     };
+#elif GEMMINI_DIAG_PASS == GEMMINI_DIAG_REUSE_POLICY
+    static const size_t counter_codes[8] = {
+        REUSE_CONFIG_RECEIVED, REUSE_CONFIG_ACCEPTED, REUSE_CONFIG_REJECTED,
+        REUSE_FIRST_CONSUMER, REUSE_SECOND_CONSUMER,
+        REUSE_DESCRIPTOR_MISMATCH_ABORT, REUSE_UNSUPPORTED_ABORT,
+        REUSE_AUTO_CLEAR,
+    };
 #else
 #error Unsupported GEMMINI_DIAG_PASS
 #endif
@@ -141,8 +150,8 @@ static void print_diagnostic_counters(void) {
     static const char *counter_names[8] = {
         "A useful RDMA bytes", "B useful RDMA bytes",
         "D useful RDMA bytes", "other useful RDMA bytes",
-        "legacy RDMA bytes", "WDMA bytes",
-        "RDMA total latency", "WDMA total latency",
+        "WDMA bytes", "LOAD2 allocated",
+        "reuse config accepted", "final reuse active",
     };
 #elif GEMMINI_DIAG_PASS == GEMMINI_DIAG_PHASES
     static const char *counter_names[8] = {
@@ -170,6 +179,13 @@ static void print_diagnostic_counters(void) {
         "reservation station active cycles", "loop matmul active cycles",
         "A garbage cycles", "B garbage cycles", "D garbage cycles",
         "execute flush cycles",
+    };
+#elif GEMMINI_DIAG_PASS == GEMMINI_DIAG_REUSE_POLICY
+    static const char *counter_names[8] = {
+        "reuse config received", "reuse config accepted",
+        "reuse config rejected", "reuse first consumer",
+        "reuse second consumer", "reuse descriptor mismatch abort",
+        "reuse unsupported abort", "reuse auto-clear",
     };
 #endif
 
