@@ -14,6 +14,14 @@
 
 #include "include/gemmini_params.h"
 
+#define GEMMINI_B_REUSE_BASELINE 0
+#define GEMMINI_B_REUSE_ROLLING 2
+#define GEMMINI_B_REUSE_CUSTOM23 3
+
+#ifndef GEMMINI_B_REUSE_POLICY
+#define GEMMINI_B_REUSE_POLICY GEMMINI_B_REUSE_BASELINE
+#endif
+
 #define GEMMINI_ASSERTIONS
 
 // Accelerator interface
@@ -39,6 +47,7 @@
 #define k_LOOP_WS_CONFIG_STRIDES_DC 13
 
 #define k_MVIN3 14
+#define k_LOOP_WS_CONFIG_REUSE 23
 
 #define k_COUNTER 126
 
@@ -289,7 +298,8 @@ static acc_scale_t_bits acc_scale_t_to_acc_scale_t_bits(acc_scale_t x) {
   ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, skip, 0, k_FLUSH)
 
 // fence
-#define gemmini_fence() asm volatile("fence")
+#define gemmini_fence() \
+  asm volatile("fence" ::: "memory")
 
 // Counter access
 #define gemmini_counter_access(rd, config_reg) \
@@ -346,6 +356,9 @@ int ceil_divide_int(int a, int b){
 }
 
 // weight-stationary matmul loop
+#define gemmini_loop_ws_config_reuse(pair_count) \
+  ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, (uint64_t)(uint8_t)(pair_count), 0, k_LOOP_WS_CONFIG_REUSE)
+
 #define gemmini_loop_ws(I, J, K, pad_I, pad_J, pad_K, A, B, D, C, A_stride, B_stride, D_stride, C_stride, A_transpose, B_transpose, full_C, low_D, ex_accumulate, act, a_spad_id, b_spad_id, is_resadd) \
   { \
     ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, ((uint64_t)(pad_K) << 32) | ((uint64_t)(pad_J) << 16) | (uint64_t)(pad_I), ((uint64_t)(K) << 32) | ((uint64_t)(J) << 16) | (uint64_t)(I), k_LOOP_WS_CONFIG_BOUNDS) \
@@ -783,13 +796,47 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
   bool b_reuse = (J0 * K0 <= 2) && (dataflow == WEIGHT_STATIONARY);
   bool a_reuse = (I0 * K0 <= 2) && (dataflow == WEIGHT_STATIONARY);
 
+#if GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_ROLLING
+  bool paired_b_reuse = !b_reuse && a_reuse && K0 == 1 &&
+    I0 > 1 && I0 <= 2 && J0 > 2;
+#elif GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_CUSTOM23
+  bool paired_b_reuse = !b_reuse && a_reuse &&
+    I0 == 2 && K0 == 1 && J0 > 0 && J0 <= UINT8_MAX &&
+    !a_transpose && !b_transpose &&
+    (tile_I * tile_K + tile_K * tile_J) * DIM <=
+      (BANK_NUM * BANK_ROWS / 2);
+
+  if (paired_b_reuse)
+    gemmini_loop_ws_config_reuse((uint8_t)J0);
+#endif
+
+#if GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_ROLLING || \
+    GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_CUSTOM23
+  for (size_t outer = 0; outer < I0 * J0; outer++) {
+    const size_t i0 = paired_b_reuse ? outer % I0 : outer / J0;
+    const size_t j0 = paired_b_reuse ? outer / I0 : outer % J0;
+#else
   for (size_t i0 = 0; i0 < I0; i0++)
     for (size_t j0 = 0; j0 < J0; j0++)
-      for (size_t k0 = 0; k0 < K0; k0++) {
+#endif
+
+    for (size_t k0 = 0; k0 < K0; k0++) {
         if(a_reuse)
           a_spad_id = ((i0+k0) == 0) ? 1 : 2;
+#if GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_ROLLING
+        if(paired_b_reuse)
+          b_spad_id = ((j0+k0) & 1) + 1;
+        else if(b_reuse)
+          b_spad_id = ((j0+k0) == 0) ? 1 : 2;
+#elif GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_CUSTOM23
+        if(paired_b_reuse)
+          b_spad_id = 0;
+        else if(b_reuse)
+          b_spad_id = ((j0+k0) == 0) ? 1 : 2;
+#else
         if(b_reuse)
           b_spad_id = ((j0+k0) == 0) ? 1 : 2;
+#endif
 
         const void * pre;
         if (k0 != 0) {
@@ -817,7 +864,11 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
           : (B + k0*tile_K*DIM*stride_B + j0*tile_J*DIM);
 
         if(a_reuse && j0 >= 1) a = NULL;
+#if GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_ROLLING
+        if((b_reuse || paired_b_reuse) && i0 >= 1) b = NULL;
+#else
         if(b_reuse && i0 >= 1) b = NULL;
+#endif
         //printf("a_reuse: %d, b_reuse: %d, a_spad_id: %d, b_spad_id: %d, a: %llu, b: %llu \n", a_reuse, b_reuse, a_spad_id, b_spad_id, a, b);
         (*inner)(a, b, pre, out,
             A_scale_factor, B_scale_factor, D_scale_factor,
@@ -829,6 +880,10 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
             no_bias, repeating_bias,
             act, a_spad_id, b_spad_id);
       }
+#if GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_ROLLING || \
+    GEMMINI_B_REUSE_POLICY == GEMMINI_B_REUSE_CUSTOM23
+  }
+#endif
 
   gemmini_fence();
 }
@@ -1228,7 +1283,7 @@ static size_t tiled_matmul_total_acc_rows(size_t I, size_t J) {
 
 // This function runs a tiled matrix multiplication, with automatically
 // calculated tiling factors
-static void tiled_matmul_auto(size_t dim_I, size_t dim_J, size_t dim_K,
+static uint64_t tiled_matmul_auto(size_t dim_I, size_t dim_J, size_t dim_K,
         const elem_t* A, const elem_t* B,
         const void * D, void * C,
         size_t stride_A, size_t stride_B, size_t stride_D, size_t stride_C,
@@ -1336,6 +1391,10 @@ static void tiled_matmul_auto(size_t dim_I, size_t dim_J, size_t dim_K,
         full_C, low_D,
         weightA,
         tiled_matmul_type);
+
+    return (tile_I & UINT64_C(0xffff)) |
+      ((tile_J & UINT64_C(0xffff)) << 16) |
+      ((tile_K & UINT64_C(0xffff)) << 32);
 
 #undef partition_rows
 #undef mats_in_partition

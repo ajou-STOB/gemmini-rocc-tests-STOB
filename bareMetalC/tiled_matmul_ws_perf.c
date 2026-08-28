@@ -20,6 +20,10 @@
 
 #define EMPTY_STAMP_SAMPLES 9
 
+#ifndef GEMMINI_STRONG_CORRECTNESS
+#define GEMMINI_STRONG_CORRECTNESS 0
+#endif
+
 #ifndef BAREMETAL
 
 #define MAT_DIM_I 128
@@ -103,6 +107,29 @@ int main() {
 
     static elem_t gold[MAT_DIM_I][MAT_DIM_J];
 
+#if GEMMINI_STRONG_CORRECTNESS
+    for (size_t i = 0; i < MAT_DIM_I; i++)
+        for (size_t k = 0; k < MAT_DIM_K; k++)
+            full_A[i][k] = 1;
+
+    for (size_t k = 0; k < MAT_DIM_K; k++)
+        for (size_t j = 0; j < MAT_DIM_J; j++)
+            full_B[k][j] = (elem_t)((k + j) % 3) - 1;
+
+    for (size_t j = 0; j < MAT_DIM_J; j++)
+        full_D[0][j] = (acc_t)(j % 5) - 2;
+
+    for (size_t j = 0; j < MAT_DIM_J; j++) {
+        acc_t value = full_D[0][j];
+        for (size_t k = 0; k < MAT_DIM_K; k++)
+            value += full_B[k][j];
+        value = value > 127 ? 127 : value;
+        value = value < -128 ? -128 : value;
+        for (size_t i = 0; i < MAT_DIM_I; i++)
+            gold[i][j] = (elem_t)value;
+    }
+#endif
+
     uint64_t empty_cycles[EMPTY_STAMP_SAMPLES];
     uint64_t empty_instret[EMPTY_STAMP_SAMPLES];
 
@@ -121,9 +148,16 @@ int main() {
     printf("NO_BIAS: %d, REPEATING_BIAS: %d\n", NO_BIAS, REPEATING_BIAS);
     printf("A_TRANSPOSE: %d, B_TRANSPOSE: %d\n", A_TRANSPOSE, B_TRANSPOSE);
 
+#if defined(GEMMINI_PERF_METRICS) && GEMMINI_PERF_METRICS
+    counter_configure(0, RDMA_BYTES_REC);
+    counter_configure(1, WDMA_BYTES_SENT);
+    counter_reset();
+    gemmini_fence();
+#endif
+
     const perf_stamp_t b0 = read_perf_stamp();
 
-    tiled_matmul_auto(MAT_DIM_I, MAT_DIM_J, MAT_DIM_K,
+    const uint64_t actual_tiling = tiled_matmul_auto(MAT_DIM_I, MAT_DIM_J, MAT_DIM_K,
             (elem_t*)full_A, (elem_t*)full_B, NO_BIAS ? NULL : &full_D[0][0], (elem_t*)full_C,
             A_STRIDE, B_STRIDE, MAT_DIM_J, MAT_DIM_J,
             MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY,
@@ -136,6 +170,36 @@ int main() {
     const perf_stamp_t b1 = read_perf_stamp();
     gemmini_fence();
     const perf_stamp_t b2 = read_perf_stamp();
+
+    const size_t actual_tile_I = actual_tiling & UINT64_C(0xffff);
+    const size_t actual_tile_J = (actual_tiling >> 16) & UINT64_C(0xffff);
+    const size_t actual_tile_K = (actual_tiling >> 32) & UINT64_C(0xffff);
+    const size_t actual_I0 =
+        (MAT_DIM_I + actual_tile_I * DIM - 1) / (actual_tile_I * DIM);
+    const size_t actual_J0 =
+        (MAT_DIM_J + actual_tile_J * DIM - 1) / (actual_tile_J * DIM);
+    const size_t actual_K0 =
+        (MAT_DIM_K + actual_tile_K * DIM - 1) / (actual_tile_K * DIM);
+
+    if (actual_tile_I != 5 || actual_tile_J != 6 || actual_tile_K != 16 ||
+        actual_I0 != 2 || actual_J0 != 3 || actual_K0 != 1) {
+        printf(
+            "Tiling check: FAIL tile=%u x %u x %u I0/J0/K0=%u/%u/%u\n",
+            (unsigned)actual_tile_I, (unsigned)actual_tile_J,
+            (unsigned)actual_tile_K, (unsigned)actual_I0,
+            (unsigned)actual_J0, (unsigned)actual_K0);
+        exit(1);
+    }
+
+#if defined(GEMMINI_PERF_METRICS) && GEMMINI_PERF_METRICS
+    const uint32_t rdma_bytes = counter_read(0);
+    const uint32_t wdma_bytes = counter_read(1);
+
+    printf("Tiling: tile=5 x 6 x 16 I0/J0/K0=2/3/1\n");
+    printf("Tiling check: PASS\n");
+    printf("RDMA total bytes: %u\n", rdma_bytes);
+    printf("WDMA total bytes: %u\n", wdma_bytes);
+#endif
 
     const uint64_t pre_fence_cycles = b1.cycles - b0.cycles;
     const uint64_t pre_fence_instret = b1.instret - b0.instret;
@@ -150,13 +214,13 @@ int main() {
     printf("Empty stamp instret min/median: %llu/%llu\n",
             (unsigned long long)empty_instret[0],
             (unsigned long long)empty_instret[EMPTY_STAMP_SAMPLES / 2]);
-    printf("Host/pre-fence cycles, instret: %llu, %llu\n",
+    printf("API-complete cycles, instret: %llu, %llu\n",
             (unsigned long long)pre_fence_cycles,
             (unsigned long long)pre_fence_instret);
-    printf("Drain cycles, instret: %llu, %llu\n",
+    printf("Outer fence cycles, instret: %llu, %llu\n",
             (unsigned long long)drain_cycles,
             (unsigned long long)drain_instret);
-    printf("Accelerator E2E cycles, instret: %llu, %llu\n",
+    printf("E2E cycles, instret: %llu, %llu\n",
             (unsigned long long)e2e_cycles,
             (unsigned long long)e2e_instret);
 
